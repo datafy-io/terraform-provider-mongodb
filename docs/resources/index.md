@@ -40,6 +40,7 @@ resource "mongodb_index" "example" {
 ### Optional
 
 - `background` (Boolean, Deprecated) If true, the index is built in the background. (Default: true)
+- `hidden` (Boolean) If true, the query planner ignores the index, and a query that hints it fails. MongoDB still maintains it. Changed in place, without a rebuild.
 - `keys` (Block List) (see [below for nested schema](#nestedblock--keys))
 - `partial_filter_expression` (String) JSON string for partial filter expression.
 - `sparse` (Boolean) If true, the index only includes documents that contain the indexed field.

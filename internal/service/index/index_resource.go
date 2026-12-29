@@ -48,6 +48,7 @@ type ResourceModel struct {
 	Unique         types.Bool           `tfsdk:"unique"`
 	Sparse         types.Bool           `tfsdk:"sparse"`
 	TTL            types.Int32          `tfsdk:"ttl"`
+	Hidden         types.Bool           `tfsdk:"hidden"`
 	Partial        jsontypes.Normalized `tfsdk:"partial_filter_expression"`
 	Keys           []indexKeyModel      `tfsdk:"keys"`
 	PreventDestroy types.Bool           `tfsdk:"prevent_destroy"`
@@ -108,6 +109,10 @@ func (r *Resource) Schema(_ context.Context, _ resource.SchemaRequest, resp *res
 				PlanModifiers: []planmodifier.Int32{
 					int32planmodifier.RequiresReplaceIfConfigured(),
 				},
+			},
+			"hidden": schema.BoolAttribute{
+				Optional:    true,
+				Description: "If true, the query planner ignores the index, and a query that hints it fails. MongoDB still maintains it. Changed in place, without a rebuild.",
 			},
 			"partial_filter_expression": schema.StringAttribute{
 				CustomType:  jsontypes.NormalizedType{},
@@ -205,6 +210,7 @@ func (r *Resource) Create(ctx context.Context, req resource.CreateRequest, resp 
 	idx.Options.Unique = plan.Unique.ValueBoolPointer()
 	idx.Options.Sparse = plan.Sparse.ValueBoolPointer()
 	idx.Options.ExpireAfterSeconds = plan.TTL.ValueInt32Pointer()
+	idx.Options.Hidden = plan.Hidden.ValueBoolPointer()
 	idx.Options.Name = plan.Name.ValueStringPointer()
 
 	if p := plan.Partial.ValueString(); p != "" {
@@ -255,6 +261,12 @@ func (r *Resource) Read(ctx context.Context, req resource.ReadRequest, resp *res
 	if v := types.Int32PointerValue(index.ExpireAfterSeconds); v.ValueInt32() != 0 || !state.TTL.IsNull() {
 		state.TTL = v
 	}
+	if v := types.BoolPointerValue(index.Hidden); v.ValueBool() {
+		state.Hidden = v
+	} else if !state.Hidden.IsNull() {
+		// MongoDB omits the field on an index that isn't hidden.
+		state.Hidden = types.BoolValue(false)
+	}
 
 	if len(index.PartialFilterExpression) > 0 {
 		extJSON, err := bson.MarshalExtJSON(index.PartialFilterExpression, true, true)
@@ -298,11 +310,26 @@ func (r *Resource) Read(ctx context.Context, req resource.ReadRequest, resp *res
 }
 
 func (r *Resource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	// All meaningful changes are ForceNew semantics; just keep state
-	var plan ResourceModel
+	// hidden is the only change made in place; every other one is ForceNew, or state only.
+	var plan, state ResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+
+	if hidden := plan.Hidden.ValueBool(); hidden != state.Hidden.ValueBool() {
+		command := bson.D{
+			{Key: "collMod", Value: plan.Collection.ValueString()},
+			{Key: "index", Value: bson.D{
+				{Key: "name", Value: plan.Name.ValueString()},
+				{Key: "hidden", Value: hidden},
+			}},
+		}
+		if err := r.client.Database(plan.Database.ValueString()).RunCommand(ctx, command).Err(); err != nil {
+			resp.Diagnostics.AddError("set index hidden failed", err.Error())
+			return
+		}
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
