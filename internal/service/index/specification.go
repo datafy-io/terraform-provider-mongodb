@@ -30,6 +30,7 @@ type ExIndexSpecification struct {
 	Sparse                  *bool    `bson:"sparse"`
 	Unique                  *bool    `bson:"unique"`
 	Clustered               *bool    `bson:"clustered"`
+	Hidden                  *bool    `bson:"hidden"`
 	PartialFilterExpression bson.Raw `bson:"partialFilterExpression"`
 }
 
